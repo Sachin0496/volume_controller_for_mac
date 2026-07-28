@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>VolMixer</string>
+	<key>CFBundleDisplayName</key>
+	<string>VolMixer</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.volmixer.app</string>
+	<key>CFBundleExecutable</key>
+	<string>VolMixer</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<!-- Menu-bar only: no Dock icon, no window on launch. -->
+	<key>LSUIElement</key>
+	<true/>
+	<!-- Shown in the permission prompt when VolMixer first creates a process tap. -->
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>VolMixer needs to capture each app's audio in order to control its volume independently.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>VolMixer does not record from the microphone; system audio capture is requested through the same privacy setting.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

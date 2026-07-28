@@ -1,0 +1,43 @@
+# Swift Package Manager & Build Outputs
+.build/
+.swiftpm/
+build/
+
+# Compiled Binary & Object Files
+*.o
+*.obj
+*.dylib
+*.so
+*.a
+*.app
+*.driver
+*.dSYM/
+
+# macOS System Files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Xcode Settings & User Data
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+*.xcworkspace/*
+!*.xcworkspace/contents.xcworkspacedata
+xcuserdata/
+DerivedData/
+
+# IDE & Text Editor Files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Local Tools & Environment
+.claude/
+.env
+.env.local
