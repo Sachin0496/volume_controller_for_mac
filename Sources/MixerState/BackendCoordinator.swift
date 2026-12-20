@@ -93,6 +93,10 @@ public final class BackendCoordinator {
         active?.drainPeaks() ?? [:]
     }
 
+    public var failedRoutes: Set<ProcessKey> {
+        (active as? ProcessTapInterceptor)?.failedRoutes ?? []
+    }
+
     public var activeKind: InterceptorKind? { active?.kind }
 
     // MARK: - Selection

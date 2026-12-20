@@ -3,7 +3,7 @@ import Foundation
 import AudioCore
 
 /// Owns the live Core Audio graph: one muted process tap per app, one private aggregate
-/// device wrapping the current output device, one IOProc that applies gain and mixes.
+/// device wrapping one selected output device, one IOProc that applies gain and mixes.
 ///
 /// Not thread-safe by design — the interceptor drives it from one serial queue. The only
 /// thing the render thread touches is `RTChannelTable`, through raw pointers.
@@ -48,14 +48,13 @@ final class TapGraph {
     /// input stream layout the render callback depends on, and rebuilding is the only way
     /// to guarantee the callback and the layout never disagree. The gap is a few
     /// milliseconds, and the interceptor debounces process churn so it is rare.
-    func rebuild(for processes: [AudioProcessSnapshot], gains: [ProcessKey: Float]) throws {
+    func rebuild(for processes: [AudioProcessSnapshot], gains: [ProcessKey: Float], device: AudioObjectID) throws {
         teardown()
 
         guard !processes.isEmpty else { return }
 
-        let device = try CA.defaultOutputDevice()
         guard device != AudioObjectID(kAudioObjectUnknown) else {
-            throw InterceptorError.coreAudio(kAudioHardwareBadDeviceError, "no default output device")
+            throw InterceptorError.coreAudio(kAudioHardwareBadDeviceError, "no output device")
         }
         outputDevice = device
         let deviceUID = try CA.deviceUID(device)
@@ -146,7 +145,7 @@ final class TapGraph {
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceSubDeviceListKey: [
-                [kAudioSubDeviceUIDKey: outputUID],
+                [kAudioSubDeviceUIDKey: outputUID, kAudioSubDeviceInputChannelsKey: 0],
             ],
             kAudioAggregateDeviceTapListKey: taps.map { tap in
                 [
@@ -169,6 +168,20 @@ final class TapGraph {
     // MARK: - IO
 
     private func startIO() throws {
+        // RenderMixer expects one input per tap and one interleaved output.
+        // Some duplex interfaces expose microphone streams even when we request
+        // zero hardware inputs. Never treat that signal as a process tap.
+        let inputs: [AudioStreamID] = try CA.array(
+            aggregateDevice, CA.address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput),
+            "aggregate input streams", of: AudioStreamID.self
+        )
+        let outputs: [AudioStreamID] = try CA.array(
+            aggregateDevice, CA.address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput),
+            "aggregate output streams", of: AudioStreamID.self
+        )
+        guard inputs.count == taps.count, outputs.count == 1 else {
+            throw InterceptorError.coreAudio(kAudioHardwareUnsupportedOperationError, "unsupported output stream layout")
+        }
         let handles = table.handles
         let tapCount = taps.count
 

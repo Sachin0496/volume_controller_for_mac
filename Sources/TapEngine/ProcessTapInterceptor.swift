@@ -12,13 +12,24 @@ public final class ProcessTapInterceptor: AudioInterceptor, @unchecked Sendable 
     /// Surfaced so the UI can explain a failed rebuild instead of silently doing nothing.
     public private(set) var lastError: Error?
 
-    private let graph = TapGraph()
+    private struct Destination {
+        let graph: TapGraph
+        let slots: [ProcessKey: [Int]]
+    }
+
+    private var destinations: [AudioObjectID: Destination] = [:]
+    private var activeRoutes = OutputRoutes()
+    private var pendingRoutes: OutputRoutes?
+    private var failedPlan: OutputRoutes?
+    private var retryAfter = DispatchTime.now()
+    private var failedKeys: Set<ProcessKey> = []
+
+    public var failedRoutes: Set<ProcessKey> { queue.sync { failedKeys } }
+
     private let enumerator = AudioProcessEnumerator()
     private let queue = DispatchQueue(label: "com.volmixer.tapengine", qos: .userInitiated)
 
     private var channels: [ProcessKey: ChannelState] = [:]
-    private var tapped: [AudioProcessSnapshot] = []
-    private var slots: [ProcessKey: [Int]] = [:]
     private var pollTimer: DispatchSourceTimer?
     private var rebuildWork: DispatchWorkItem?
     private var started = false
@@ -58,9 +69,12 @@ public final class ProcessTapInterceptor: AudioInterceptor, @unchecked Sendable 
             pollTimer?.cancel()
             pollTimer = nil
             removeListeners()
-            graph.teardown()
-            tapped = []
-            slots = [:]
+            for destination in destinations.values { destination.graph.teardown() }
+            destinations.removeAll()
+            pendingRoutes = nil
+            activeRoutes = OutputRoutes()
+            failedPlan = nil
+            failedKeys = []
         }
     }
 
@@ -73,19 +87,20 @@ public final class ProcessTapInterceptor: AudioInterceptor, @unchecked Sendable 
     public func apply(channels: [ProcessKey: ChannelState]) {
         queue.async { [weak self] in
             guard let self else { return }
+            let reroute = self.channels.compactMapValues(\.outputUID) != channels.compactMapValues(\.outputUID)
             self.channels = channels
             self.pushGains()
+            if reroute { self.refreshOnQueue(force: false) }
         }
     }
 
     private func pushGains() {
         let gains = MixResolver.gains(for: channels)
-        for (key, slotList) in slots {
-            let gain = gains[key] ?? 1
-            // Every tap on this channel, not just the first: one strip can own several
-            // processes (a browser's helpers), and they must all follow its fader.
-            for slot in slotList {
-                graph.table.setTargetGain(gain, slot: slot)
+        for destination in destinations.values {
+            for (key, slots) in destination.slots {
+                for slot in slots {
+                    destination.graph.table.setTargetGain(gains[key] ?? 1, slot: slot)
+                }
             }
         }
     }
@@ -93,14 +108,13 @@ public final class ProcessTapInterceptor: AudioInterceptor, @unchecked Sendable 
     public func drainPeaks() -> [ProcessKey: Float] {
         queue.sync {
             var out: [ProcessKey: Float] = [:]
-            out.reserveCapacity(slots.count)
-            for (key, slotList) in slots {
-                // The loudest of the channel's processes is what the meter should show.
-                var peak: Float = 0
-                for slot in slotList {
-                    peak = max(peak, graph.table.takePeak(slot: slot))
+            for destination in destinations.values {
+                for (key, slots) in destination.slots {
+                    for slot in slots {
+                        let peak = destination.graph.table.takePeak(slot: slot)
+                        out[key] = max(out[key] ?? 0, peak)
+                    }
                 }
-                out[key] = peak
             }
             return out
         }
@@ -131,6 +145,7 @@ public final class ProcessTapInterceptor: AudioInterceptor, @unchecked Sendable 
         for selector in [
             kAudioHardwarePropertyProcessObjectList,
             kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioHardwarePropertyDevices,
         ] {
             var addr = CA.address(selector)
             AudioObjectAddPropertyListenerBlock(CA.systemObject, &addr, queue, block)
@@ -142,6 +157,7 @@ public final class ProcessTapInterceptor: AudioInterceptor, @unchecked Sendable 
         for selector in [
             kAudioHardwarePropertyProcessObjectList,
             kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioHardwarePropertyDevices,
         ] {
             var addr = CA.address(selector)
             AudioObjectRemovePropertyListenerBlock(CA.systemObject, &addr, queue, listenerBlock)
@@ -157,49 +173,76 @@ public final class ProcessTapInterceptor: AudioInterceptor, @unchecked Sendable 
         guard started else { return }
         guard let processes = try? enumerator.snapshot() else { return }
 
-        let playing = processes.filter(\.isPlaying)
-        let diff = ProcessDiff.between(old: tapped, new: playing)
-        let deviceChanged = graph.isRunning && graph.outputDevice != ((try? CA.defaultOutputDevice()) ?? graph.outputDevice)
-
-        let all = processes
         DispatchQueue.main.async { [weak self] in
-            self?.onProcessesChanged?(all)
+            self?.onProcessesChanged?(processes)
         }
 
-        guard force || deviceChanged || !diff.isEmpty else { return }
-
-        // Debounce: an app starting playback often churns the process list several times
-        // in quick succession, and each rebuild costs an audible gap.
+        var devices: [String: AudioObjectID] = [:]
+        if channels.values.contains(where: { $0.outputUID != nil }) {
+            guard let connected = try? CA.allDevices() else { return }
+            for id in connected where CA.isOutputDevice(id) {
+                guard let uid = try? CA.deviceUID(id), !uid.hasPrefix("com.volmixer.") else { continue }
+                devices[uid] = id
+            }
+        }
+        let routes = OutputRoutes(processes: processes, channels: channels, devices: devices,
+                                  defaultDevice: (try? CA.defaultOutputDevice()) ?? 0)
+        guard force || routes != pendingRoutes else { return }
         rebuildWork?.cancel()
+        pendingRoutes = nil
+        if routes != failedPlan {
+            failedPlan = nil
+            failedKeys.removeAll()
+        } else if DispatchTime.now() < retryAfter {
+            // Private aggregate creation/removal also sends a device notification.
+            // Do not spin rebuilding a device that rejected this exact layout.
+            return
+        }
+        guard force || routes != activeRoutes else { return }
+
+        // Collapse process/device churn, including a route change undone during the debounce.
+        pendingRoutes = routes
         let work = DispatchWorkItem { [weak self] in
-            self?.performRebuild(with: playing)
+            guard let self, self.started, self.pendingRoutes == routes else { return }
+            self.pendingRoutes = nil
+            self.performRebuild(routes)
         }
         rebuildWork = work
         queue.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    private func performRebuild(with playing: [AudioProcessSnapshot]) {
-        guard started else { return }
+    private func performRebuild(_ routes: OutputRoutes) {
+        let changed = routes.changedDevices(from: activeRoutes)
+        // Release old taps first: a moving process must never be owned by two graphs.
+        for id in changed {
+            destinations.removeValue(forKey: id)?.graph.teardown()
+        }
         let gains = MixResolver.gains(for: channels)
-        do {
-            try graph.rebuild(for: playing, gains: gains)
-            tapped = playing
-            slots = graph.slotsByKey
-            lastError = nil
-            setAvailability(.ready)
-            Log.engine.info("Tap graph rebuilt: \(playing.count, privacy: .public) tap(s), running=\(self.graph.isRunning, privacy: .public)")
-        } catch InterceptorError.permissionDenied {
-            tapped = []
-            slots = [:]
-            lastError = InterceptorError.permissionDenied
-            setAvailability(.needsPermission)
-            Log.engine.error("Tap creation denied — missing audio-capture permission.")
-        } catch {
-            tapped = []
-            slots = [:]
-            lastError = error
-            setAvailability(.unsupported(error.localizedDescription))
-            Log.engine.error("Tap graph rebuild failed: \(error.localizedDescription, privacy: .public)")
+        activeRoutes = routes
+        failedKeys.removeAll()
+        failedPlan = nil
+        lastError = nil
+        setAvailability(.ready)
+        for id in changed {
+            guard let processes = routes.groups[id] else { continue }
+            let graph = TapGraph()
+            do {
+                try graph.rebuild(for: processes, gains: gains, device: id)
+                destinations[id] = Destination(graph: graph, slots: graph.slotsByKey)
+            } catch {
+                graph.teardown()
+                activeRoutes.removeDevice(id)
+                failedKeys.formUnion(processes.map(\.key))
+                failedPlan = routes
+                retryAfter = .now() + 3
+                lastError = error
+                if case InterceptorError.permissionDenied = error {
+                    setAvailability(.needsPermission)
+                } else if availability != .needsPermission {
+                    setAvailability(.unsupported(error.localizedDescription))
+                }
+                Log.engine.error("Output graph rebuild failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 

@@ -28,6 +28,7 @@ public final class MixerModel {
     public private(set) var strips: [Strip] = []
     public private(set) var availability: InterceptorAvailability = .ready
     public private(set) var backendKind: InterceptorKind = .processTap
+    public private(set) var failedRoutes: Set<ProcessKey> = []
     public private(set) var engineMessage: String?
 
     public private(set) var masterVolume: Float = 1
@@ -109,6 +110,13 @@ public final class MixerModel {
         // Moving a fader off zero is an unmute: leaving it muted would make the slider
         // look broken.
         if state.volume > 0 { state.isMuted = false }
+        update(state, for: key)
+    }
+
+    public func route(_ key: ProcessKey, to outputUID: String?) {
+        guard backendKind == .processTap else { return }
+        var state = channels[key] ?? .default
+        state.outputUID = outputUID
         update(state, for: key)
     }
 
@@ -201,6 +209,7 @@ public final class MixerModel {
     // MARK: - Process ingestion
 
     private func ingest(_ snapshots: [AudioProcessSnapshot]) {
+        failedRoutes = coordinator.failedRoutes
         processes = snapshots
         // Names are resolved in `rebuildStrips`, which knows each channel's best pid.
         // Looking them up here as well would cache a helper process's failed lookup under
