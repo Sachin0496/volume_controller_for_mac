@@ -65,7 +65,7 @@ public final class LevelStore: @unchecked Sendable {
         var out: [String: ChannelState] = [:]
         for (key, state) in channels {
             // Don't persist defaults — keeps the file to apps the user actually adjusted.
-            guard state.volume != 1 || state.isMuted else { continue }
+            guard state.volume != 1 || state.isMuted || state.outputUID != nil else { continue }
             out[key.bundleID] = state
         }
         return Snapshot(channels: out)

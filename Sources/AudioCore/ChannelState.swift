@@ -33,13 +33,16 @@ public struct ChannelState: Hashable, Sendable, Codable {
     public var volume: Float
     public var isMuted: Bool
     public var isSoloed: Bool
+    /// A stable Core Audio UID. Nil follows the system output.
+    public var outputUID: String?
 
     public static let `default` = ChannelState(volume: 1, isMuted: false, isSoloed: false)
 
-    public init(volume: Float = 1, isMuted: Bool = false, isSoloed: Bool = false) {
+    public init(volume: Float = 1, isMuted: Bool = false, isSoloed: Bool = false, outputUID: String? = nil) {
         self.volume = ChannelState.clampVolume(volume)
         self.isMuted = isMuted
         self.isSoloed = isSoloed
+        self.outputUID = outputUID
     }
 
     public static func clampVolume(_ v: Float) -> Float {
@@ -50,7 +53,7 @@ public struct ChannelState: Hashable, Sendable, Codable {
     /// Solo is deliberately not persisted: it is a transient monitoring state, and
     /// restoring it at launch would silence apps the user forgot about.
     private enum CodingKeys: String, CodingKey {
-        case volume, isMuted
+        case volume, isMuted, outputUID
     }
 
     public init(from decoder: any Decoder) throws {
@@ -58,5 +61,6 @@ public struct ChannelState: Hashable, Sendable, Codable {
         self.volume = ChannelState.clampVolume(try c.decodeIfPresent(Float.self, forKey: .volume) ?? 1)
         self.isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
         self.isSoloed = false
+        self.outputUID = try c.decodeIfPresent(String.self, forKey: .outputUID)
     }
 }

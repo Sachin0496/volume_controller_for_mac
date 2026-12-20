@@ -219,10 +219,14 @@ private struct ChannelStripView: View {
             icon
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(strip.name)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .foregroundStyle(isSilenced ? .secondary : .primary)
+                HStack(spacing: 4) {
+                    Text(strip.name)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .foregroundStyle(isSilenced ? .secondary : .primary)
+                    Spacer(minLength: 2)
+                    if model.backendKind == .processTap { outputMenu }
+                }
 
                 HStack(spacing: 6) {
                     Slider(
@@ -259,6 +263,41 @@ private struct ChannelStripView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 5)
+    }
+
+    private var outputMenu: some View {
+        let selection = strip.state.outputUID
+        let name = model.outputDevices.first { $0.uid == selection }?.name
+        let failed = model.failedRoutes.contains(strip.id)
+        let label = failed ? "Route failed" : name ?? (selection == nil ? "System" : "Offline · System")
+        let hint = failed ? "Cannot mix this output. Audio may play on its original device."
+            : selection != nil && name == nil ? "Using system output until the selected device reconnects"
+            : "Output: \(label)"
+        return Menu {
+            Button {
+                model.route(strip.id, to: nil)
+            } label: {
+                if selection == nil { Label("System output", systemImage: "checkmark") }
+                else { Text("System output") }
+            }
+            ForEach(model.outputDevices) { device in
+                Button {
+                    model.route(strip.id, to: device.uid)
+                } label: {
+                    if device.uid == selection { Label(device.name, systemImage: "checkmark") }
+                    else { Text(device.name) }
+                }
+            }
+        } label: {
+            Text(label).lineLimit(1).truncationMode(.tail)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 100, alignment: .trailing)
+        .controlSize(.mini)
+        .accessibilityLabel("Output for \(strip.name)")
+        .accessibilityValue(label)
+        .help(hint)
     }
 
     /// Silenced covers both an explicit mute and being cut off by another app's solo —

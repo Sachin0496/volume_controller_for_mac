@@ -13,7 +13,7 @@ Built for macOS 26.5 with Command Line Tools only — no Xcode required.
 ## Quick start
 
 ```bash
-make test      # 65 unit tests
+make test      # 70 unit tests
 make check-ui  # render the panel and verify it actually draws the strips
 make run       # build VolMixer.app and launch it
 ```
@@ -31,14 +31,26 @@ It creates a stable self-signed signing identity. Without it the app is signed a
 the signature changes on every build, and macOS re-asks for the audio permission each
 time. It asks for your admin password once (to trust the certificate).
 
+## Route apps to different devices
+
+On the process-tap backend, open the output menu next to an app name.
+Choose a device to pin the app and its helpers there, or **System output** to
+follow macOS. The master selector still changes the system output. A pin is
+saved with the app's levels, even if that app is silent. **Reset all** clears pins too.
+
+If a pinned device disconnects, **Offline · System** means playback follows the
+system output until the device returns. This can move headphone audio to speakers.
+**Route failed** means the selected graph could not start. Audio may continue
+on the original device without mixer controls. Choose another output to recover.
+
 ## How it works
 
 macOS has no per-app volume API, so VolMixer intercepts audio itself. There are two
 backends behind one interface, and the UI does not know which is running.
 
 **Process taps** (default, macOS 14.2+) — a muted `CATapDescription` tap per playing app,
-gathered into one private aggregate device wrapping the current output device. A single
-IOProc applies gain, mixes, and meters. Nothing to install; nothing left behind.
+grouped into a private aggregate device per active destination. Each destination has
+its own render callback, gains and meters. Moving an app rebuilds only the affected outputs.
 
 **Virtual driver** (fallback) — a HAL plugin that presents a virtual output device and
 scales each client's samples in `kAudioServerPlugInIOOperationProcessOutput`, before
@@ -144,7 +156,8 @@ serve. Choose explicitly by setting `com.volmixer.backendPreference` to `process
 ## Limitations
 
 - Not distributable: signed locally, no Developer ID, no notarization.
-- Per-app **output routing** (this app to headphones, that one to speakers) is designed
-  for but not implemented — one aggregate device per destination is the phase-2 change.
+- Per-app routing requires process taps. The virtual driver has one mixed output.
+- The mixer requires an aggregate with a single output stream and one input stream
+  per tap. It refuses extra hardware inputs or split output streams.
 - An app that starts playing is picked up on the next process-list notification, so there
   is a brief window at its previous volume.

@@ -89,6 +89,29 @@ private final class MixHarness {
 @Suite("Render mixing")
 struct RenderMixerTests {
 
+    @Test("Routes keep simultaneous source signals in separate output mixes")
+    func separateOutputs() {
+        let music = ProcessKey(bundleID: "music")
+        let call = ProcessKey(bundleID: "call")
+        let channels = [music: ChannelState(outputUID: "usb"), call: ChannelState.default]
+        let routes = OutputRoutes(processes: [
+            AudioProcessSnapshot(key: music, pid: 1, audioObjectID: 10, isPlaying: true),
+            AudioProcessSnapshot(key: call, pid: 2, audioObjectID: 11, isPlaying: true),
+            AudioProcessSnapshot(key: music, pid: 3, audioObjectID: 12, isPlaying: true),
+        ], channels: channels, devices: ["usb": 2], defaultDevice: 1)
+        var mixes: [UInt32: [Float]] = [:]
+        for (device, group) in routes.groups {
+            let harness = MixHarness(frames: 8)
+            for (slot, process) in group.enumerated() {
+                harness.addTap(samples: MixHarness.stereo(process.key == music ? 0.25 : -0.75, frames: 8), channels: 2)
+                harness.table.resetGain(1, slot: slot)
+            }
+            mixes[device] = harness.run()
+        }
+        #expect(mixes[1] == MixHarness.stereo(-0.75, frames: 8))
+        #expect(mixes[2] == MixHarness.stereo(0.5, frames: 8))
+    }
+
     @Test("Unity gain passes audio through unchanged")
     func unityGain() {
         let harness = MixHarness(frames: 8)
